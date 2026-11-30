@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+# large generated files: keep them on Drive, not in git
+data/
+*.pkl
+*.npz
+*.pt
+checkpoints/
+.ipynb_checkpoints/
