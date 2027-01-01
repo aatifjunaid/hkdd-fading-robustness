@@ -104,7 +104,7 @@ def main():
     ap.add_argument('--config', default='config.yaml')
     ap.add_argument('--only', nargs='+', default=['E1', 'E3', 'L3', 'L4', 'R1', 'E3p', 'R1p', 'F20', 'B4'], help='experiments to evaluate')
     ap.add_argument('--summary', action='store_true', help='only rebuild the summary table')
-    ap.add_argument('--set', default='unseen_channels', help='channel set in config.yaml: unseen_channels or harsh_channels')
+    ap.add_argument('--set', default='unseen_channels', help='channel set in config.yaml: unseen_channels, harsh_channels or tdl_channels')
     args = ap.parse_args()
 
     y_cfg, paths, base = load_config(args.config)
@@ -133,9 +133,14 @@ def main():
         return
 
     ft_train = load_train_features(base, paths)
-    spec = next((c['random_channel'] for _, _, c, _ in jobs if 'random_channel' in c), None)
-    if spec:
-        ft_train['random'] = D.random_train_split(base, paths, spec, features_only=True)[1]
+    for _, r, c, _ in jobs:                              # training features of every training set used by the jobs
+        name = r['train']
+        if name in ft_train:
+            continue
+        if name == 'random' or name.startswith('random_'):
+            ft_train[name] = D.random_train_split(base, paths, c['random_channel'], features_only=True, name=name)[1]
+        elif 'mixed_channels' in c:
+            ft_train[name] = D.mixed_train_split(base, paths, name, c['mixed_channels'], features_only=True)[1]
     y_tr_check, _ = labels(base, base['n_train_per'])
     assert len(y_tr_check) == len(next(iter(ft_train.values())))
     iq_u, ft_u, Y, SNR = build_unseen(base, paths, unseen, tag)

@@ -73,6 +73,32 @@ harsh_channels:
   rayleigh_delay30:      {delays: [0, 10, 20, 30],  powers_db: [0, -2, -4, -6], K: null, fd: 0.0}    # delays up to 30 samples
   rayleigh_long_doppler: {delays: [0, 6, 12, 20],   powers_db: [0, -2, -4, -8], K: null, fd: 0.001}  # long delays AND Doppler
 
+# ---------- step 3 (reviewer revision): ablation of the randomised channel ----------
+# Each variant = the random_channel above with ONE component changed. Train names: random_<variant>.
+random_variants:
+  noDoppler:  {p_doppler: 0.0}      # no time variation in training
+  noLoS:      {p_los: 0.0}          # Rayleigh only (no line of sight)
+  shortDelay: {max_delay: 8}        # delays only up to 8 samples, as in the mixed set
+
+# ---------- step 3: discrete channel coverage ("mixed+") ----------
+# Seen channels PLUS fixed families that cover the same ranges as randomised training
+# (Doppler 4e-4, delays to 14, K = 4). Tests whether the gain comes from per-frame continuous
+# randomisation or simply from including more channel types. Train name: mixedplus.
+mixed_sets:
+  mixedplus:
+    rayleigh_doppler_train: {delays: [0, 4, 8],       powers_db: [0, -3, -6],     K: null, fd: 0.0004}
+    rician_doppler_train:   {delays: [0, 4, 8],       powers_db: [0, -3, -6],     K: 4.0,  fd: 0.0004}
+    rayleigh_long_train:    {delays: [0, 5, 10, 14],  powers_db: [0, -2, -4, -6], K: null, fd: 0.0}
+
+# ---------- step 3: standardised 3GPP channels, TEST ONLY ----------
+# EPA/EVA/ETU from 3GPP TS 36.104 Annex B.2, converted with make_tdl_channels.py (fs = 5 MHz or 1 MHz).
+# Used by:  python evaluate_unseen.py --set tdl_channels
+tdl_channels:
+  EPA5_5MHz: {delays: [0, 1, 2], powers_db: [0.0, -12.17, -25.46], K: null, fd: 1.00e-06}
+  EVA70_5MHz: {delays: [0, 1, 2, 4, 5, 9, 13], powers_db: [0.0, -3.72, -1.16, -11.42, -9.32, -14.32, -19.22], K: null, fd: 1.40e-05}
+  ETU300_5MHz: {delays: [0, 1, 3, 8, 12, 25], powers_db: [-2.45, 0.0, -4.46, -7.46, -9.46, -11.46], K: null, fd: 6.00e-05}
+  ETU300_1MHz: {delays: [0, 1, 2, 5], powers_db: [0.0, -6.42, -7.29, -13.42], K: null, fd: 3.00e-04}
+
 # ---------- models (paper) ----------
 model:
   emb_dim: 64
@@ -95,6 +121,9 @@ recipes:
   # no early stop before epoch 30.
   plateau: {optimizer: adam, lr: 0.001, weight_decay: 0.0, lr_schedule: plateau, lr_gamma: 0.5, plateau_patience: 5, plateau_start: 10, early_stop: 15, min_epochs: 30, epochs: 100, lr_step: 5, batch_size: 128, use_amp: true}
   tf:    {optimizer: adamw, lr: 0.001, weight_decay: 0.01, lr_step: 5, lr_gamma: 0.5, epochs: 30, batch_size: 128, use_amp: true}
+  # step 3: learning-rate check for the IEEE baselines (same as plateau, different starting LR)
+  plateau_lr5e4: {optimizer: adam, lr: 0.0005, weight_decay: 0.0, lr_schedule: plateau, lr_gamma: 0.5, plateau_patience: 5, plateau_start: 10, early_stop: 15, min_epochs: 30, epochs: 100, lr_step: 5, batch_size: 128, use_amp: true}
+  plateau_lr3e3: {optimizer: adam, lr: 0.003,  weight_decay: 0.0, lr_schedule: plateau, lr_gamma: 0.5, plateau_patience: 5, plateau_start: 10, early_stop: 15, min_epochs: 30, epochs: 100, lr_step: 5, batch_size: 128, use_amp: true}
 
 # ---------- experiments ----------
 # train: ideal / rayleigh / rician / rayleigh_flat / rician_flat / mixed
@@ -127,3 +156,15 @@ experiments:
   - {name: E5k10, train: ideal, test: all, models: [CNNIQ, DNNTF, HKDD, HKDD_noatt], recipe: paper, k_shot: 10, batch_size: 36}
   - {name: B4fs, train: mixed,  test: all, models: [HKDD],   recipe: paper, k_shot: 10, batch_size: 36}
   - {name: B4fs, train: mixed,  test: all, models: [TFHKDD], recipe: tf,    k_shot: 10, batch_size: 36, features: pruned}
+  # ---------- step 3 (reviewer revision) ----------
+  # ablation: which part of the randomised channel matters? (HKDD, paper recipe, seeds 42 43 44)
+  - {name: A1, train: random_noDoppler,  test: all, models: [HKDD], recipe: paper}
+  - {name: A2, train: random_noLoS,      test: all, models: [HKDD], recipe: paper}
+  - {name: A3, train: random_shortDelay, test: all, models: [HKDD], recipe: paper}
+  # discrete coverage of the same ranges vs per-frame randomisation (HKDD, paper recipe, seeds 42 43 44)
+  - {name: M1, train: mixedplus,         test: all, models: [HKDD], recipe: paper}
+  # learning-rate check for the IEEE baselines (seed 42 only; plateau recipe at lr 1e-3 is E3p / R1p)
+  - {name: T1, train: mixed,  test: all, models: [MCLDNN, PETCGDNN], recipe: plateau_lr5e4}
+  - {name: T2, train: mixed,  test: all, models: [MCLDNN, PETCGDNN], recipe: plateau_lr3e3}
+  - {name: T1, train: random, test: all, models: [MCLDNN, PETCGDNN], recipe: plateau_lr5e4}
+  - {name: T2, train: random, test: all, models: [MCLDNN, PETCGDNN], recipe: plateau_lr3e3}

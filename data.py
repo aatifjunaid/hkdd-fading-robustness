@@ -337,38 +337,100 @@ def build_split(cfg, paths, split):
             normalize_iq(iq[ch])
     return iq, ft, y, snr
 
-def random_train_split(cfg, paths, spec, features_only=False):
+def random_train_split(cfg, paths, spec, features_only=False, name='random'):
     """Training frames (the SAME transmitted frames as the normal training set) through the randomised channel.
-    Features are cached in cache_dir/features_train_random.npz."""
+    Features are cached in cache_dir/features_train_<name>.npz. name='random' is the main randomised set;
+    other names (e.g. 'random_noDoppler') are ablation variants with a modified spec."""
     n_per, seed = cfg['n_train_per'], cfg['train_seed']
-    chans = {'random': spec}
+    chans = {name: spec}
     sig = gen_sig(dict(cfg, channels=chans), n_per, seed)
-    path = os.path.join(paths['cache_dir'], 'features_train_random.npz')
+    path = os.path.join(paths['cache_dir'], f'features_train_{name}.npz')
     cached = os.path.exists(path) and str(np.load(path)['sig']) == sig
     if features_only and cached:
-        return None, np.load(path)['random']
+        return None, np.load(path)[name]
     t0 = time.time()
     iq, _, _ = generate_paired(cfg, n_per, seed, chans)
-    print(f"train/random: generated {len(iq['random']):,} frames in {time.time() - t0:.0f}s")
+    print(f"train/{name}: generated {len(iq[name]):,} frames in {time.time() - t0:.0f}s")
     if cached:
-        ft = np.load(path)['random']; print("train/random: features loaded from", path)
+        ft = np.load(path)[name]; print(f"train/{name}: features loaded from", path)
     else:
-        t0 = time.time(); ft = extract_features(iq['random'], power_norm=cfg['feature_power_norm'], verbose=True)
-        print(f"train/random: features in {time.time() - t0:.0f}s")
+        t0 = time.time(); ft = extract_features(iq[name], power_norm=cfg['feature_power_norm'], verbose=True)
+        print(f"train/{name}: features in {time.time() - t0:.0f}s")
         os.makedirs(paths['cache_dir'], exist_ok=True)
-        np.savez(path, sig=sig, random=ft)
+        np.savez(path, sig=sig, **{name: ft})
     if cfg['iq_normalize']:
-        normalize_iq(iq['random'])
-    return iq['random'], ft
+        normalize_iq(iq[name])
+    return iq[name], ft
 
 
-def load_dataset(cfg, paths, random_spec=None):
+def generate_mixed(cfg, n_per, seed, channels, pick_seed=0):
+    """Like generate_paired, but returns ONE set in which every frame goes through one channel of `channels`,
+    chosen uniformly at random (same choice rule as train_arrays for 'mixed'). Same transmitted frames,
+    offsets and noise as generate_paired, block by block, so memory stays at one dataset."""
+    L, pad = cfg['L'], cfg['pad']
+    names = list(channels); C, snrs = len(MODS), cfg['snr_list']
+    N = n_per * C * len(snrs)
+    pick = np.random.default_rng(pick_seed).integers(0, len(names), N)
+    out = np.empty((N, 2, L), np.float32); pos = 0
+    for si, snr in enumerate(snrs):
+        for ci, mod in enumerate(MODS):
+            rng = np.random.default_rng([seed, si, ci])
+            s = make_clean(mod, n_per, L + 2 * pad, cfg['sps'], cfg['rrc_span'], cfg['beta_range'], cfg['fsk_h'], rng)
+            nn_ = np.arange(L)[None, :]
+            rot = np.exp(1j * (2 * np.pi * rng.uniform(*cfg['cfo_range'], (n_per, 1)) * nn_
+                               + rng.uniform(0, 2 * np.pi, (n_per, 1))))
+            sigma2 = 10 ** (-snr / 10)
+            w = np.sqrt(sigma2 / 2) * (rng.normal(size=(n_per, L)) + 1j * rng.normal(size=(n_per, L)))
+            blk = pick[pos:pos + n_per]
+            for chi, name in enumerate(names):
+                m = blk == chi
+                if not m.any():
+                    continue
+                rng_ch = np.random.default_rng([seed, si, ci, 1000 + chi])
+                r = apply_channel(s, channels[name], rng_ch)[:, pad:pad + L] * rot + w
+                out[pos:pos + n_per][m, 0] = r[m].real; out[pos:pos + n_per][m, 1] = r[m].imag
+            pos += n_per
+    return out
+
+
+def mixed_train_split(cfg, paths, name, channels, features_only=False):
+    """Training frames through a custom mixed channel set (e.g. 'mixedplus' = seen channels + extra families).
+    Features are cached in cache_dir/features_train_<name>.npz."""
+    n_per, seed = cfg['n_train_per'], cfg['train_seed']
+    sig = gen_sig(dict(cfg, channels=channels), n_per, seed) + '|mixed'
+    path = os.path.join(paths['cache_dir'], f'features_train_{name}.npz')
+    cached = os.path.exists(path) and str(np.load(path)['sig']) == sig
+    if features_only and cached:
+        return None, np.load(path)[name]
+    t0 = time.time()
+    iq = generate_mixed(cfg, n_per, seed, channels)
+    print(f"train/{name}: generated {len(iq):,} frames over {len(channels)} channels in {time.time() - t0:.0f}s")
+    if cached:
+        ft = np.load(path)[name]; print(f"train/{name}: features loaded from", path)
+    else:
+        t0 = time.time(); ft = extract_features(iq, power_norm=cfg['feature_power_norm'], verbose=True)
+        print(f"train/{name}: features in {time.time() - t0:.0f}s")
+        os.makedirs(paths['cache_dir'], exist_ok=True)
+        np.savez(path, sig=sig, **{name: ft})
+    if cfg['iq_normalize']:
+        normalize_iq(iq)
+    return iq, ft
+
+
+def load_dataset(cfg, paths, random_spec=None, extra_train=None):
+    """extra_train: {name: ('random', spec) or ('mixed', channels)} for additional training-only sets."""
     tr = build_split(cfg, paths, 'train')
     te = build_split(cfg, paths, 'test')
     data = dict(train=dict(zip(['iq', 'ft', 'y', 'snr'], tr)), test=dict(zip(['iq', 'ft', 'y', 'snr'], te)))
     if random_spec:                                     # extra training-only channel 'random'
         iq_r, ft_r = random_train_split(cfg, paths, random_spec)
         data['train']['iq']['random'] = iq_r; data['train']['ft']['random'] = ft_r
+    for name, (kind, spec) in (extra_train or {}).items():
+        if kind == 'random':
+            iq_r, ft_r = random_train_split(cfg, paths, spec, name=name)
+        else:
+            iq_r, ft_r = mixed_train_split(cfg, paths, name, spec)
+        data['train']['iq'][name] = iq_r; data['train']['ft'][name] = ft_r
     return data
 
 

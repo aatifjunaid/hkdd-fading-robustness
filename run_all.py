@@ -39,6 +39,10 @@ def experiment_list(y, base, args):
             cfg['batch_size'] = e['batch_size']
         if e['train'] == 'random':
             cfg['random_channel'] = y['random_channel']      # part of this run's signature only
+        elif e['train'].startswith('random_'):               # ablation variant of the randomised channel
+            cfg['random_channel'] = {**y['random_channel'], **y['random_variants'][e['train'][len('random_'):]]}
+        elif e['train'] in y.get('mixed_sets', {}):          # custom mixed set: seen channels + extra families
+            cfg['mixed_channels'] = {**y['channels'], **y['mixed_sets'][e['train']]}
         if args.epochs is not None:
             cfg['epochs'] = args.epochs
         elif args.quick:
@@ -134,7 +138,13 @@ def main():
     from train import run_one, dev
     print("device:", torch.cuda.get_device_name(0) if dev.type == 'cuda' else 'CPU (switch Colab to a T4 GPU)')
     need_random = any(r['train'] == 'random' for r in runs)
-    data = load_dataset(base, paths, random_spec=y['random_channel'] if need_random else None)
+    extra = {}
+    for r in runs:
+        if r['train'].startswith('random_'):
+            extra[r['train']] = ('random', r['cfg']['random_channel'])
+        elif 'mixed_channels' in r['cfg']:
+            extra[r['train']] = ('mixed', r['cfg']['mixed_channels'])
+    data = load_dataset(base, paths, random_spec=y['random_channel'] if need_random else None, extra_train=extra)
     with open(os.path.join(paths['results_dir'], 'config_used.yaml'), 'w') as f:
         yaml.safe_dump(y, f, sort_keys=False)
 
